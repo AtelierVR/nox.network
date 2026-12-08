@@ -52,11 +52,11 @@ namespace Nox.CCK.Network {
 					{ downloadHandler = new DownloadHandlerBuffer() };
 				req.timeout = 5;
 				await req.SendWebRequest();
-				if (req.result != UnityWebRequest.Result.Success) 
+				if (req.result != UnityWebRequest.Result.Success)
 					return null;
 
 				var dns = JsonUtility.FromJson<Txt>(req.downloadHandler.text);
-				if (dns is not { Status: 0 } || dns.Answer == null || dns.Answer.Length == 0) 
+				if (dns is not { Status: 0 } || dns.Answer == null || dns.Answer.Length == 0)
 					return null;
 
 				// SRV data format: "<priority> <weight> <port> <target>"
@@ -85,7 +85,7 @@ namespace Nox.CCK.Network {
 					if (discovered != null)
 						return discovered;
 				}
-			} catch (Exception ex) { 
+			} catch (Exception ex) {
 				Logger.LogWarning($"NodeGateway.SRV: exception — {ex.Message}");
 			}
 
@@ -101,11 +101,11 @@ namespace Nox.CCK.Network {
 					{ downloadHandler = new DownloadHandlerBuffer() };
 				req.timeout = 5;
 				await req.SendWebRequest();
-				if (req.result != UnityWebRequest.Result.Success) 
+				if (req.result != UnityWebRequest.Result.Success)
 					return null;
 
 				var dns = JsonUtility.FromJson<Txt>(req.downloadHandler.text);
-				if (dns is not { Status: 0 } || dns.Answer == null || dns.Answer.Length == 0) 
+				if (dns is not { Status: 0 } || dns.Answer == null || dns.Answer.Length == 0)
 					return null;
 
 				foreach (var answer in dns.Answer) {
@@ -117,7 +117,7 @@ namespace Nox.CCK.Network {
 					if (discovered != null)
 						return discovered;
 				}
-			} catch (Exception ex) { 
+			} catch (Exception ex) {
 				Logger.LogWarning($"NodeGateway.TXT: exception — {ex.Message}");
 			}
 
@@ -133,19 +133,19 @@ namespace Nox.CCK.Network {
 						{ downloadHandler = new DownloadHandlerBuffer(), certificateHandler = new AcceptAllCertificates() };
 					req.timeout = 5;
 					await req.SendWebRequest();
-					if (req.result != UnityWebRequest.Result.Success) 
+					if (req.result != UnityWebRequest.Result.Success)
 						continue;
 					var doc = JsonUtility.FromJson<NodeInfoLinks>(req.downloadHandler.text);
-					if (doc?.links == null) 
+					if (doc?.links == null)
 						continue;
 					var link = doc.links.FirstOrDefault(l => l.rel == NoxNodeInfoRel);
-					if (string.IsNullOrEmpty(link?.href)) 
+					if (string.IsNullOrEmpty(link?.href))
 						continue;
 					var discovered = await TryFetchWellKnown(link.href);
 					if (discovered != null)
 						return discovered;
-				} catch (Exception ex) { 
-					Logger.LogWarning($"NodeGateway.NodeInfo: exception — {ex.Message}"); 
+				} catch (Exception ex) {
+					Logger.LogWarning($"NodeGateway.NodeInfo: exception — {ex.Message}");
 				}
 			return null;
 		}
@@ -169,15 +169,15 @@ namespace Nox.CCK.Network {
 					{ downloadHandler = new DownloadHandlerBuffer(), certificateHandler = new AcceptAllCertificates() };
 				req.timeout = 5;
 				await req.SendWebRequest();
-				if (req.result != UnityWebRequest.Result.Success) 
+				if (req.result != UnityWebRequest.Result.Success)
 					return null;
 				var rawText = req.downloadHandler.text;
 				var wk = JsonConvert.DeserializeObject<NoxWellKnown>(rawText);
 				if (wk == null)
 					return null;
-				if (wk.gateway == null) 
+				if (wk.gateway == null)
 					return null;
-				if (!wk.gateway.TryGetValue("api", out var gatewayApi) || string.IsNullOrEmpty(gatewayApi)) 
+				if (!wk.gateway.TryGetValue("api", out var gatewayApi) || string.IsNullOrEmpty(gatewayApi))
 					return null;
 				var ttl = ParseTtl(
 					req.GetResponseHeader("Cache-Control"),
@@ -266,6 +266,9 @@ namespace Nox.CCK.Network {
 		public DictionnaryOrString icon;
 
 		public string contact;
+
+		/// <summary>URL of the image the client shows behind its authentication card, or null.</summary>
+		public string background;
 	}
 
 	[Serializable]
