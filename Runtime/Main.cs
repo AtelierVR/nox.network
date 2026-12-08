@@ -12,8 +12,10 @@ using Nox.CCK.Network;
 using Nox.CCK.Network.Assets;
 using Nox.CCK.Utils;
 using Nox.Network.Assets;
+using Nox.Network.Runtime.Handlers;
 using Nox.Network.Runtime.Modules;
 using Nox.Scripting;
+using Nox.Settings;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -21,18 +23,26 @@ using Logger = Nox.CCK.Utils.Logger;
 
 namespace Nox.Network.Runtime {
 	public class Main : IMainModInitializer, INetworkAPI {
-		private IModCoreAPI coreAPI;
+		private IModCoreAPI _coreAPI;
 		private static Main _instance;
 		private LanguagePack _language;
+		private NetworkCache _settings;
 
 		private static IScriptingAPI ScriptingAPI
-			=> _instance.coreAPI.ModAPI
+			=> _instance._coreAPI.ModAPI
 				.GetMod("scripting")
 				?.GetInstance<IScriptingAPI>();
 
+		private static ISettingAPI SettingsAPI
+			=> _instance?._coreAPI?.ModAPI
+				.GetMod("settings")
+				?.GetInstance<ISettingAPI>();
+
 		public void OnInitialize(IModCoreAPI api) {
-			coreAPI = api;
+			_coreAPI = api;
 			_instance = this;
+			_language = _coreAPI.AssetAPI.GetAsset<LanguagePack>("langpack.asset");
+			LanguageManager.AddPack(_language);
 			RequestExtension.OnCreated.AddListener(OnBeforeRequest);
 			ScriptingAPI?.RegisterModule(HttpModule.Module);
 			ScriptingAPI?.RegisterConverter(HttpModule.BodyConverter);
@@ -42,7 +52,7 @@ namespace Nox.Network.Runtime {
 			ScriptingAPI?.RegisterConverter(TcpModule.SocketConverter);
 		}
 		private void OnBeforeRequest(Request arg0) {
-			if (coreAPI == null) return;
+			if (_coreAPI == null) return;
 			var headers = new Dictionary<string, string>();
 
 			var builder = new StringBuilder();
@@ -66,7 +76,7 @@ namespace Nox.Network.Runtime {
 
 			builder.Clear();
 
-			var mods = coreAPI.ModAPI.GetMods();
+			var mods = _coreAPI.ModAPI.GetMods();
 			var first = true;
 
 			foreach (var mod in mods) {
@@ -93,9 +103,6 @@ namespace Nox.Network.Runtime {
 		public static void TestUpload()
 			=> _instance?.TestUploadAsync().Forget();
 
-		public void OnPostInitializeMain()
-			=> TestUploadAsync().Forget();
-
 		public async UniTask TestUploadAsync() {
 			var req = RequestExtension.To("https://httpbin.org/post");
 			req.method = RequestExtension.Method.POST;
@@ -115,13 +122,33 @@ namespace Nox.Network.Runtime {
 		}
 		#endif
 
+		/// <summary>
+		/// Adds the cache row to the settings document. Runs once every mod is initialized, so the settings module
+		/// (an optional dependency) already exposes its <see cref="ISettingAPI"/>.
+		/// </summary>
+		public void OnPostInitializeMain() {
+			_settings = new NetworkCache(_coreAPI?.AssetAPI);
+			SettingsAPI?.Add(_settings);
+			#if UNITY_EDITOR
+			TestUploadAsync().Forget();
+			#endif
+		}
+
 		public void OnDispose() {
+			if (_settings != null) {
+				_settings.Dispose();
+				SettingsAPI?.Remove(_settings.Path);
+				_settings = null;
+			}
+
+			LanguageManager.RemovePack(_language);
+			_language = null;
 			RequestExtension.OnCreated.RemoveListener(OnBeforeRequest);
 			ScriptingAPI?.UnregisterModule(HttpModule.Module);
 			ScriptingAPI?.UnregisterConverter(HttpModule.BodyConverter);
 			ScriptingAPI?.UnregisterConverter(HttpModule.RequestConverter);
 			ScriptingAPI?.UnregisterConverter(HttpModule.CertificateConverter);
-			coreAPI = null;
+			_coreAPI = null;
 			_instance = null;
 		}
 

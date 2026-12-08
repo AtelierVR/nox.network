@@ -82,6 +82,12 @@
       "type": "depends",
       "version": ">=1.0.0",
       "register": "git+https://github.com/AtelierVR/nox.scripting.git"
+    },
+    {
+      "id": "nox.settings",
+      "type": "recommends",
+      "version": ">=1.0.0",
+      "register": "git+https://github.com/AtelierVR/nox.settings.git"
     }
   ],
   "constraints": [

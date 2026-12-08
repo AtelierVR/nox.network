@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using UnityEngine.Events;
 using UnityEngine.Networking;
 
 namespace Nox.CCK.Network {
@@ -37,6 +38,13 @@ namespace Nox.CCK.Network {
 		public static long Bytes
 			=> _bytes;
 
+		/// <summary>
+		/// Raised once a public operation ended and the content of the cache may have changed: a payload stored,
+		/// refreshed, evicted or cleared. Listeners compare <see cref="Count"/> and <see cref="Bytes"/> themselves,
+		/// since a revalidation that keeps the same bytes changes nothing they show.
+		/// </summary>
+		public static readonly UnityEvent Changed = new();
+
 		public static bool TryGet(string url, out Entry entry)
 			=> _entries.TryGetValue(url ?? string.Empty, out entry)
 				&& entry.Data is { Length: > 0 };
@@ -55,6 +63,7 @@ namespace Nox.CCK.Network {
 
 			if (lifetime < TimeSpan.Zero) {
 				Remove(url);
+				NotifyChanged();
 				return;
 			}
 
@@ -73,6 +82,7 @@ namespace Nox.CCK.Network {
 			_bytes += data.LongLength;
 
 			Trim();
+			NotifyChanged();
 		}
 
 		/// <summary>Bumps a payload the server confirmed as unchanged (304).</summary>
@@ -90,12 +100,17 @@ namespace Nox.CCK.Network {
 			entry.LastModified = Header(request, "Last-Modified")
 				?? entry.LastModified;
 			entry.Used = ++_tick;
+			NotifyChanged();
 		}
 
 		public static void Clear() {
 			_entries.Clear();
 			_bytes = 0;
+			NotifyChanged();
 		}
+
+		private static void NotifyChanged()
+			=> Changed.Invoke();
 
 		private static void Trim() {
 			while (_bytes > MAX_BYTES) {

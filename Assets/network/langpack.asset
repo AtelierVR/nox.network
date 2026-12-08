@@ -19,9 +19,29 @@ MonoBehaviour:
       value: "{0} éléments"
     - key: network.relay.elements
       value: "{0} éléments"
+    - key: settings.entry.debug.network_cache.label
+      value: "Cache réseau"
+    - key: settings.debug.network_cache.state
+      value: "{0} entrées • {1}"
+    - key: settings.debug.network_cache.state_empty
+      value: "Aucune entrée"
+    - key: settings.debug.network_cache.clear
+      value: "Vider"
+    - key: settings.debug.network_cache.empty
+      value: "Vide"
   - IETF: en-US
     entries:
     - key: network.cache.elements
       value: "{0} elements"
     - key: network.relay.elements
       value: "{0} elements"
+    - key: settings.entry.debug.network_cache.label
+      value: "Network cache"
+    - key: settings.debug.network_cache.state
+      value: "{0} entries • {1}"
+    - key: settings.debug.network_cache.state_empty
+      value: "No entries"
+    - key: settings.debug.network_cache.clear
+      value: "Clear"
+    - key: settings.debug.network_cache.empty
+      value: "Empty"

@@ -8,7 +8,10 @@
         "Nox.Users",
         "Nox.CCK.Network",
         "Nox.Scripting",
-        "Nox.CCK.Scripting"
+        "Nox.CCK.Scripting",
+        "Nox.Settings",
+        "Nox.CCK.Settings",
+        "Nox.CCK.UI"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
