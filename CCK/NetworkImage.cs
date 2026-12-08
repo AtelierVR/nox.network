@@ -2,9 +2,9 @@ using System;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using Nox.CCK.Utils;
 using UnityEngine;
 using UnityEngine.Events;
-using UnityEngine.Networking;
 using UnityEngine.UI;
 
 namespace Nox.CCK.Network {
@@ -38,7 +38,14 @@ namespace Nox.CCK.Network {
 		private RectTransform _rectTransform;
 		private CancellationTokenSource _cts;
 		private string _lastResolvedUrl;
+		private string _attemptedUrl;
 		private int _lastRequestedSize = -1;
+		private int _attemptedSize = -1;
+		private float _attemptedAt;
+		private bool _loading;
+
+		/// <summary>Delay before retrying a URL that already failed, so a layout loop cannot hammer the server.</summary>
+		private const float RETRY_DELAY = 10f;
 
 		// ------------------------------------------------------------------
 		// Public API
@@ -74,6 +81,13 @@ namespace Nox.CCK.Network {
 		}
 
 		/// <summary>
+		/// Largest size (in UI pixels) the caller can show, or 0 for no cap. A picture fitted with
+		/// <c>cover</c> fills its whole band before the fit runs, so without a cap the request would
+		/// follow the width of the item instead of the width really visible.
+		/// </summary>
+		public int MaxSize { get; set; }
+
+		/// <summary>
 		/// (Re-)download the image. Called automatically when <see cref="Url"/> or
 		/// <see cref="SizeMultiplier"/> changes. Can also be called manually.
 		/// </summary>
@@ -86,8 +100,8 @@ namespace Nox.CCK.Network {
 
 		private void Awake() {
 			_rectTransform = GetComponent<RectTransform>();
-			_image         = GetComponent<Image>();
-			_rawImage      = GetComponent<RawImage>();
+			_image = GetComponent<Image>();
+			_rawImage = GetComponent<RawImage>();
 		}
 
 		private void OnEnable()
@@ -96,26 +110,44 @@ namespace Nox.CCK.Network {
 		private void OnDisable() {
 			CancelCurrent();
 			ClearTexture();
+			_attemptedUrl = null;
 		}
 
 		private void OnDestroy()
 			=> CancelCurrent();
 
-		#if UNITY_EDITOR
+		/// <summary>
+		/// The first load runs before the layout gave the rect its final size, so the texture is often the
+		/// server default. When the rect is then laid out bigger, ask again for the size it really needs.
+		/// Driven by the rect itself: no per-frame check.
+		/// </summary>
+		private void OnRectTransformDimensionsChange() {
+			if (!isActiveAndEnabled || _loading || string.IsNullOrEmpty(_url))
+				return;
+
+			var size = CalculateTargetSize();
+
+			if (size <= 0 || size <= Mathf.Max(_lastRequestedSize, _attemptedSize))
+				return;
+
+			LoadAsync().Forget();
+		}
+
+#if UNITY_EDITOR
 		private string _prevUrl;
 		private float _prevMultiplier;
 
 		private void OnValidate() {
 			// Auto-resolve component references in the editor
 			if (!_rectTransform) _rectTransform = GetComponent<RectTransform>();
-			if (!_image)         _image         = GetComponent<Image>();
-			if (!_rawImage)      _rawImage      = GetComponent<RawImage>();
+			if (!_image) _image = GetComponent<Image>();
+			if (!_rawImage) _rawImage = GetComponent<RawImage>();
 
 			// Force reload if URL or multiplier changed in editor
 			if (_prevUrl != _url || !Mathf.Approximately(_prevMultiplier, _sizeMultiplier)) {
 				_prevUrl = _url;
 				_prevMultiplier = _sizeMultiplier;
-				
+
 				// Only reload if URL is not empty
 				if (!string.IsNullOrEmpty(_url)) {
 					Refresh();
@@ -125,7 +157,7 @@ namespace Nox.CCK.Network {
 
 		private void OnDrawGizmos() {
 			if (!_rectTransform) return;
-			
+
 			var size = CalculateTargetSize();
 			if (size <= 0) return;
 
@@ -139,7 +171,7 @@ namespace Nox.CCK.Network {
 			var center = _rectTransform.position;
 			UnityEditor.Handles.Label(center, $"{size}px", style);
 		}
-		#endif
+#endif
 
 		// ------------------------------------------------------------------
 		// Core logic
@@ -147,48 +179,58 @@ namespace Nox.CCK.Network {
 
 		private async UniTask LoadAsync(bool forceReload = false) {
 			if (!isActiveAndEnabled) return;
+
 			if (string.IsNullOrEmpty(_url)) {
 				ClearTexture();
 				_onError.Invoke("URL is empty");
 				return;
 			}
 
+			if (_loading && !forceReload) return;
+
+			_loading = true;
+
 			CancelCurrent();
 			_cts = new CancellationTokenSource();
 
-			// Wait for end of frame so the Canvas layout has been calculated
-			// (otherwise GetWorldCorners returns zero/incorrect values)
+
 			await UniTask.WaitForEndOfFrame(this, _cts.Token);
 
 			if (_cts.IsCancellationRequested) return;
 
 			try {
 				var size = CalculateTargetSize();
-				
-				// Skip download if we already have this size or better (unless forced)
-				if (!forceReload && size > 0 && size <= _lastRequestedSize && !string.IsNullOrEmpty(_lastResolvedUrl)) {
+
+				if (!forceReload && size > 0 && size <= Mathf.Max(_lastRequestedSize, _attemptedSize))
 					return;
-				}
 
 				var resolvedUrl = ResolveUrl(_url, size);
 
-				var req = RequestExtension.To(resolvedUrl);
-				req.downloadHandler = new DownloadHandlerTexture();
-				req.timeout         = 15;
-				req.SetRequestHeader("Accept", "image/png, image/jpeg");
-
-				if (await req.Send(_cts.Token) && !_cts.IsCancellationRequested) {
-					var texture = await req.Texture(_cts.Token);
-					if (texture) {
-						ApplyTexture(texture);
-						_lastResolvedUrl = resolvedUrl;
-						_lastRequestedSize = size;
-						_onSuccess.Invoke(texture);
+				if (!forceReload) {
+					if (resolvedUrl == _lastResolvedUrl)
 						return;
-					}
+
+					if (resolvedUrl == _attemptedUrl && Time.unscaledTime - _attemptedAt < RETRY_DELAY)
+						return;
 				}
 
+				_attemptedUrl = resolvedUrl;
+				_attemptedSize = size;
+				_attemptedAt = Time.unscaledTime;
+
+				var request = RequestExtension.To(resolvedUrl);
+				request.timeout = 15;
+				request.SetRequestHeader("Accept", "image/png, image/jpeg");
+
+				var data = await request.Fetch(_cts.Token);
+
 				if (_cts.IsCancellationRequested) return;
+
+				if (ApplyData(data)) {
+					_lastResolvedUrl = resolvedUrl;
+					_lastRequestedSize = size;
+					return;
+				}
 
 				ClearTexture();
 				_onError.Invoke($"Failed to load '{_url}'");
@@ -198,6 +240,8 @@ namespace Nox.CCK.Network {
 				Debug.LogWarning($"[NetworkImage] Failed to load '{_url}': {ex.Message}", this);
 				ClearTexture();
 				_onError.Invoke(ex.Message);
+			} finally {
+				_loading = false;
 			}
 		}
 
@@ -205,20 +249,21 @@ namespace Nox.CCK.Network {
 		/// Resolves the final URL with a <c>?size=N</c> (or <c>&amp;size=N</c>) parameter.
 		/// </summary>
 		private string ResolveUrl(string baseUrl, int size) {
-			if (string.IsNullOrEmpty(baseUrl)) return baseUrl;
-			if (size <= 0) return baseUrl; // can't determine size, use raw URL
+			if (string.IsNullOrEmpty(baseUrl) || size <= 0)
+				return baseUrl;
 
-			// Remove any existing ?size= / &size= parameter
 			var cleaned = Regex.Replace(baseUrl, @"[?&]size=\d+", "");
-			// Re-add ? or & appropriately
-			var separator = cleaned.Contains('?') ? "&" : "?";
+			var separator = cleaned.Contains('?')
+				? "&"
+				: "?";
 			return $"{cleaned}{separator}size={size}";
 		}
 
 		/// <summary>
 		/// Calculates the pixel size needed based on the actual on-screen pixel dimensions
-		/// of the target component. Uses the rect size multiplied by the canvas scale factor.
-		/// Returns the longest edge (width or height) multiplied by <see cref="_sizeMultiplier"/>.
+		/// of the target component. A picture fitted with <c>cover</c> is larger than the area it is
+		/// shown in, so the smaller of the two boxes is used: asking for the cover rect would download
+		/// a texture several times too big.
 		/// </summary>
 		private int CalculateTargetSize() {
 			if (!_rectTransform) return -1;
@@ -226,20 +271,30 @@ namespace Nox.CCK.Network {
 			var canvas = _rectTransform.GetComponentInParent<Canvas>();
 			if (!canvas) return -1;
 
-			// Get the canvas scale factor (handles Canvas Scaler properly)
-			float scaleFactor = GetCanvasScaleFactor(canvas);
-
-			// Use the rect's size directly, multiplied by the scale factor
+			var scaleFactor = GetCanvasScaleFactor(canvas);
 			var rectSize = _rectTransform.rect.size;
-			var pixelWidth  = Mathf.Abs(rectSize.x * scaleFactor);
-			var pixelHeight = Mathf.Abs(rectSize.y * scaleFactor);
-			var maxPixels   = Mathf.Max(pixelWidth, pixelHeight);
 
-			if (maxPixels <= 0f) return -1;
+			if (_rectTransform.parent is RectTransform band) {
+				var visible = band.rect.size;
+
+				rectSize = new Vector2(
+					Mathf.Min(Mathf.Abs(rectSize.x), Mathf.Abs(visible.x)),
+					Mathf.Min(Mathf.Abs(rectSize.y), Mathf.Abs(visible.y))
+				);
+			}
+
+			var pixelWidth = Mathf.Abs(rectSize.x * scaleFactor);
+			var pixelHeight = Mathf.Abs(rectSize.y * scaleFactor);
+			var maxPixels = Mathf.Max(pixelWidth, pixelHeight);
+
+			if (MaxSize > 0)
+				maxPixels = Mathf.Min(maxPixels, MaxSize);
+
+			if (maxPixels <= 0f)
+				return -1;
 
 			var size = Mathf.CeilToInt(maxPixels * _sizeMultiplier);
 
-			// Clamp to sane sizes (16 - 4096)
 			return Mathf.Clamp(size, 16, 4096);
 		}
 
@@ -248,47 +303,87 @@ namespace Nox.CCK.Network {
 		/// Handles all Canvas render modes and Canvas Scaler configurations.
 		/// </summary>
 		private float GetCanvasScaleFactor(Canvas canvas) {
-			if (canvas.renderMode == RenderMode.ScreenSpaceOverlay) {
-				// For overlay canvas, use the canvas scale directly
+			if (canvas.renderMode == RenderMode.ScreenSpaceOverlay)
 				return canvas.scaleFactor;
-			}
 
-			// For Screen Space - Camera and World Space, calculate from camera
 			var cam = canvas.worldCamera;
-			if (!cam) return 1f;
+			if (!cam)
+				return 1f;
 
-			// Get corners in world space
 			var corners = new Vector3[4];
 			_rectTransform.GetWorldCorners(corners);
 
-			// Convert to screen points and measure
 			var bl = RectTransformUtility.WorldToScreenPoint(cam, corners[0]);
 			var tr = RectTransformUtility.WorldToScreenPoint(cam, corners[2]);
 
 			var screenDist = Vector2.Distance(bl, tr);
 			var worldDist = Vector3.Distance(corners[0], corners[2]);
 
-			if (worldDist <= 0f) return 1f;
+			if (worldDist <= 0f)
+				return 1f;
 			return screenDist / worldDist;
+		}
+
+		/// <summary>Builds and applies the picture of a payload; false when the bytes are not an image.</summary>
+		private bool ApplyData(byte[] data) {
+			var texture = Build(data);
+
+			if (!texture)
+				return false;
+
+			ApplyTexture(texture);
+			_onSuccess.Invoke(texture);
+			return true;
+		}
+
+		private static Texture2D Build(byte[] data) {
+			if (data is not { Length: > 0 })
+				return null;
+
+			var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+
+			if (texture.LoadImage(data)) {
+				texture.wrapMode = TextureWrapMode.Clamp;
+				return texture;
+			}
+
+			texture.Destroy();
+			return null;
 		}
 
 		private void ApplyTexture(Texture2D texture) {
 			if (_image) {
+				Release(_image.sprite);
+
 				_image.sprite = Sprite.Create(
 					texture,
 					new Rect(0, 0, texture.width, texture.height),
 					new Vector2(0.5f, 0.5f)
 				);
 				_image.enabled = true;
-				if (_rawImage) _rawImage.enabled = false;
+				if (_rawImage)
+					_rawImage.enabled = false;
 			} else if (_rawImage) {
 				_rawImage.texture = texture;
 				_rawImage.enabled = true;
 			}
 		}
 
+		/// <summary>Drops a sprite built from a payload, and the texture it owns.</summary>
+		private static void Release(Sprite sprite) {
+			if (!sprite)
+				return;
+
+			var texture = sprite.texture;
+
+			sprite.Destroy();
+			if (texture != null)
+				texture.Destroy();
+		}
+
 		private void ClearTexture() {
 			if (_image) {
+				Release(_image.sprite);
 				_image.sprite = null;
 				_image.enabled = false;
 			}
@@ -296,16 +391,17 @@ namespace Nox.CCK.Network {
 				_rawImage.texture = null;
 				_rawImage.enabled = false;
 			}
-			_lastResolvedUrl  = null;
+			_lastResolvedUrl = null;
 			_lastRequestedSize = -1;
+			_attemptedSize = -1;
 		}
 
 		private void CancelCurrent() {
-			if (_cts != null) {
-				_cts.Cancel();
-				_cts.Dispose();
-				_cts = null;
-			}
+			if (_cts == null)
+				return;
+			_cts.Cancel();
+			_cts.Dispose();
+			_cts = null;
 		}
 	}
 }

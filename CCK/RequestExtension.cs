@@ -32,8 +32,7 @@ namespace Nox.CCK.Network {
 
 				if (urlEndsWithSlash) {
 					builder.Append(url, 0, url.Length - 1);
-				}
-				else builder.Append(url);
+				} else builder.Append(url);
 
 				builder.Append('/');
 
@@ -130,50 +129,130 @@ namespace Nox.CCK.Network {
 		/// (no reply at all, invalid data...) and cancellation are still thrown.
 		/// </summary>
 		public static async UniTask<bool> Send(this UnityWebRequest request, CancellationToken token = default) {
-		    if (request == null)
+			if (request == null)
 				throw new ArgumentNullException(nameof(request));
 
-		    if (request.IsSent()) {
-		        await request.Wait(token);
-		        return request.IsSuccess();
-		    }
+			if (request.IsSent()) {
+				await request.Wait(token);
+				return request.IsSuccess();
+			}
 
-		    await OnBeforeSend.InvokeAsync(request);
-		    token.ThrowIfCancellationRequested();
+			await OnBeforeSend.InvokeAsync(request);
+			token.ThrowIfCancellationRequested();
 
-		    LogFetch(request);
-		    request.certificateHandler = new ResponseCertificate(request.certificateHandler);
+			LogFetch(request);
+			request.certificateHandler = new ResponseCertificate(request.certificateHandler);
 
-		    try {
-		        await request.SendWebRequest()
-		            .ToUniTask(cancellationToken: token);
-		    } catch (OperationCanceledException) {
-		        request.Abort();
-		        throw;
+			try {
+				await request.SendWebRequest()
+					.ToUniTask(cancellationToken: token);
+			} catch (OperationCanceledException) {
+				request.Abort();
+				throw;
 			} catch (UnityWebRequestException) when (request.responseCode >= 400) {
 				// the server answered with an error status (4xx/5xx): Send returns false,
 				// the caller reads request.responseCode / request.error itself. No reply
 				// at all (responseCode 0) or invalid data still falls through and throws.
 			} catch (Exception ex) {
-		        Logger.LogError(new Exception(
-		            $"Request to {request.method} {request.url} failed with exception:\n{request.result} - {request.error}",
-		            ex
-		        ));
-		        throw;
-		    } finally {
-		        await OnCompleted.InvokeAsync(request);
-		    }
+				Logger.LogError(new Exception(
+					$"Request to {request.method} {request.url} failed with exception:\n{request.result} - {request.error}",
+					ex
+				));
+				throw;
+			} finally {
+				await OnCompleted.InvokeAsync(request);
+			}
 
-		    return request.IsSuccess();
+			return request.IsSuccess();
+		}
+
+		/// <summary>
+		/// Sends the request and returns its payload: the cached one while it is fresh, otherwise the
+		/// server's, revalidated with If-None-Match / If-Modified-Since (a 304 reuses the cache).
+		/// Several requests for the same URL share one download.
+		/// </summary>
+		public static async UniTask<byte[]> Fetch(this Request request, CancellationToken token = default) {
+			if (request == null)
+				throw new ArgumentNullException(nameof(request));
+
+			var url = request.url;
+
+			if (string.Equals(request.method, Method.GET, StringComparison.OrdinalIgnoreCase)
+				&& HttpCache.TryGet(url, out var cached)
+				&& HttpCache.IsFresh(cached))
+				return cached.Data;
+
+			if (_pending.TryGetValue(url, out var running))
+				return await running;
+
+			var task = Run(request, token).Preserve();
+
+			_pending[url] = task;
+
+			try {
+				return await task;
+			} finally {
+				_pending.Remove(url);
+			}
+		}
+
+		private static async UniTask<byte[]> Run(Request request, CancellationToken token) {
+			var url = request.url;
+
+			if (HttpCache.TryGet(url, out var entry)) {
+				if (!string.IsNullOrEmpty(entry.ETag))
+					request.SetRequestHeader("If-None-Match", entry.ETag);
+
+				if (!string.IsNullOrEmpty(entry.LastModified))
+					request.SetRequestHeader("If-Modified-Since", entry.LastModified);
+			}
+
+			if (await request.Send(token)) {
+				var data = await request.Data(token);
+
+				if (data is not { Length: > 0 })
+					return null;
+
+				HttpCache.Store(url, request, data);
+				return data;
+			}
+
+			if (request.responseCode == 304 && HttpCache.TryGet(url, out var stale)) {
+				HttpCache.Refresh(url, request);
+				return stale.Data;
+			}
+
+			return null;
+		}
+
+		/// <summary>Payloads being downloaded, one per URL.</summary>
+		private static readonly Dictionary<string, UniTask<byte[]>> _pending = new();
+
+		/// <summary>Same, deserialized as JSON.</summary>
+		public static async UniTask<T> FetchJson<T>(this Request request, CancellationToken token = default) {
+			var data = await request.Fetch(token);
+
+			if (data is not { Length: > 0 })
+				return default;
+
+			var text = Encoding.UTF8.GetString(data);
+
+			await UniTask.SwitchToThreadPool();
+
+			try {
+				return JsonConvert.DeserializeObject<T>(text);
+			} finally {
+				await UniTask.SwitchToMainThread(cancellationToken: CancellationToken.None);
+			}
 		}
 
 		private static void LogFetch(UnityWebRequest request) {
 			var mc = request.method switch {
-				Method.GET    => Color.cyan,
-				Method.POST   => Color.green,
-				Method.PUT    => Color.yellow,
+				Method.GET => Color.cyan,
+				Method.POST => Color.green,
+				Method.PUT => Color.yellow,
 				Method.DELETE => Color.red,
-				_             => Color.white
+				_ => Color.white
 			};
 
 			var urlDisplay = request.url.Length > 64
@@ -203,15 +282,11 @@ namespace Nox.CCK.Network {
 
 		public static async UniTask<T> Json<T>(this UnityWebRequest request, CancellationToken token = default) {
 			var text = await request.Text(token);
-			// Deserialize on a ThreadPool thread to avoid blocking the main thread
-			// (Newtonsoft JSON on large payloads can take 50-100ms)
 			await UniTask.SwitchToThreadPool();
 
 			try {
 				return JsonConvert.DeserializeObject<T>(text);
 			} finally {
-				// Never leave the caller on the ThreadPool thread, even when the payload is not
-				// the expected JSON: Unity APIs (result, responseCode, error...) are main thread only.
 				await UniTask.SwitchToMainThread(cancellationToken: CancellationToken.None);
 			}
 		}
