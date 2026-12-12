@@ -2,6 +2,7 @@ using System;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using Nox.CCK.Theme;
 using Nox.CCK.Utils;
 using UnityEngine;
 using UnityEngine.Events;
@@ -293,7 +294,7 @@ namespace Nox.CCK.Network {
 			if (maxPixels <= 0f)
 				return -1;
 
-			var size = Mathf.CeilToInt(maxPixels * _sizeMultiplier);
+			var size = Mathf.CeilToInt(maxPixels * _sizeMultiplier * UiDensity.Multiplier);
 
 			return Mathf.Clamp(size, 16, 4096);
 		}
