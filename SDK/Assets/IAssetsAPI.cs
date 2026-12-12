@@ -145,12 +145,37 @@ namespace Nox.Network.Assets {
 			CancellationToken token = default
 		);
 
+		/// <summary>
+		/// Same route with the server-side <c>status</c> filter (<c>failed</c>, <c>queued</c>,
+		/// <c>processing</c>, <c>completed</c>, or <c>all</c>). The default listing only returns the
+		/// completed files, while a pending or failed one keeps its attributes reserved until it is
+		/// deleted: publishing again has to see it to replace it.
+		/// </summary>
+		UniTask<IAssetFile[]> FetchFiles(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			string release,
+			string status,
+			CancellationToken token = default
+		);
+
 		/// <summary>Same route, addressing the release by its numeric id.</summary>
 		UniTask<IAssetFile[]> FetchFiles(
 			string server,
 			AssetEndpoint endpoint,
 			string asset,
 			uint release,
+			CancellationToken token = default
+		);
+
+		/// <summary>Same route, numeric release id and <c>status</c> filter.</summary>
+		UniTask<IAssetFile[]> FetchFiles(
+			string server,
+			AssetEndpoint endpoint,
+			string asset,
+			uint release,
+			string status,
 			CancellationToken token = default
 		);
 
