@@ -11,8 +11,7 @@
         "Nox.CCK.Scripting",
         "Nox.Settings",
         "Nox.CCK.Settings",
-        "Nox.CCK.UI"
-    ],
+        "Nox.CCK.UI"],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

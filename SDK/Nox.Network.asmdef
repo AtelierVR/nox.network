@@ -3,8 +3,7 @@
     "rootNamespace": "",
     "references": [
         "UniTask",
-        "Nox.CCK"
-    ],
+        "Nox.CCK"],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
