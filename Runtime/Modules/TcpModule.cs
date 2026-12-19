@@ -65,7 +65,7 @@ namespace Nox.Network.Runtime.Modules {
 						return null;
 					}
 					var socket = new TcpSocket(host, port, ctx.CancellationToken);
-					if (!await socket.ConnectAsync()) 
+					if (!await socket.ConnectAsync())
 						return null;
 					return (object)socket;
 				})
@@ -90,6 +90,8 @@ namespace Nox.Network.Runtime.Modules {
 			private readonly List<Action<object[]>> _errorHandlers = new();
 			private readonly List<Action<object[]>> _connectedHandlers = new();
 			private readonly List<Action<object[]>> _closedHandlers = new();
+			private readonly List<byte[]> _pendingData = new();
+			private bool _dataFlushScheduled;
 			private readonly object _lock = new();
 
 			/// <summary>Remote host this socket is connected to.</summary>
@@ -185,7 +187,7 @@ namespace Nox.Network.Runtime.Modules {
 
 			/// <summary>Add a handler for an event.</summary>
 			internal void AddHandler(string eventName, Action<object[]> handler) {
-				lock (_lock) 
+				lock (_lock)
 					switch (eventName) {
 						case "data":     _dataHandlers.Add(handler); break;
 						case "error":    _errorHandlers.Add(handler); break;
@@ -229,8 +231,39 @@ namespace Nox.Network.Runtime.Modules {
 			}
 
 			private void FireData(byte[] bytes) {
-				var args = new object[] { bytes };
-				PostHandlers(_dataHandlers, args);
+				lock (_lock) {
+					if (_dataHandlers.Count == 0)
+						return;
+					_pendingData.Add(bytes);
+					if (_dataFlushScheduled)
+						return;
+					_dataFlushScheduled = true;
+				}
+				UniTask.Post(FlushData);
+			}
+
+			private void FlushData() {
+				byte[] merged;
+				lock (_lock) {
+					_dataFlushScheduled = false;
+					if (_pendingData.Count == 0)
+						return;
+					if (_pendingData.Count == 1) {
+						merged = _pendingData[0];
+					} else {
+						var total = 0;
+						foreach (var chunk in _pendingData)
+							total += chunk.Length;
+						merged = new byte[total];
+						var offset = 0;
+						foreach (var chunk in _pendingData) {
+							Buffer.BlockCopy(chunk, 0, merged, offset, chunk.Length);
+							offset += chunk.Length;
+						}
+					}
+					_pendingData.Clear();
+				}
+				Dispatch(_dataHandlers, new object[] { merged });
 			}
 
 			private void FireError(string message) {
@@ -249,17 +282,25 @@ namespace Nox.Network.Runtime.Modules {
 			}
 
 			private void PostHandlers(List<Action<object[]>> handlers, object[] args) {
+				lock (_lock)
+					if (handlers.Count == 0)
+						return;
+				UniTask.Post(() => Dispatch(handlers, args));
+			}
+
+			private void Dispatch(List<Action<object[]>> handlers, object[] args) {
 				Action<object[]>[] snapshot;
 				lock (_lock)
 					snapshot = handlers.ToArray();
 				if (snapshot.Length == 0)
 					return;
 
-				UniTask.Post(() => {
-					foreach (var handler in snapshot)
-						try { handler(args); }
-						catch (Exception ex) { Logger.LogWarning($"TCP event handler failed: {ex.Message}", tag: nameof(TcpModule)); }
-				});
+				foreach (var handler in snapshot)
+					try { handler(args); }
+					catch (Exception ex) { Logger.LogWarning(
+						$"TCP event handler failed: {ex.Message}",
+						tag: nameof(TcpModule)
+					); }
 			}
 
 			// ── Read loop ────────────────────────────────────────────────
